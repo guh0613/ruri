@@ -160,6 +160,8 @@ struct YearActivityGrid: View {
     private func weekdayLabels(_ layout: GridLayout) -> some View {
         var calendar = Calendar.current
         calendar.locale = LocalizationContext.current.formatLocale
+        // Setting a locale resets the first weekday, but the rows follow the system's.
+        calendar.firstWeekday = Calendar.current.firstWeekday
         return ForEach([1, 3, 5], id: \.self) { row in
             let index = (calendar.firstWeekday - 1 + row) % 7
             Text(calendar.veryShortWeekdaySymbols[index])
