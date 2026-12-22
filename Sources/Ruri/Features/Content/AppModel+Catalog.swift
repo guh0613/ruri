@@ -12,9 +12,10 @@ extension AppModel {
                 var draft = plan.instance
                 let chosenName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !chosenName.isEmpty { draft.name = chosenName }
-                instance = try MinecraftFolderStore.preparingNewInstance(draft, paths: paths)
-                state.instances.append(instance); select(instance)
-                guard !readOnly else { return }
+                save(); guard !readOnly else { return }
+                let registered = try InstanceService(paths: basePaths).register(draft, prepareDirectory: true, select: true)
+                instance = registered.instance
+                acceptState(registered.state)
             } else {
                 guard let current = state.instances.first(where: { $0.id == plan.instance.id }), current.installed,
                       current.gameVersion == plan.instance.gameVersion, current.loader == plan.instance.loader,

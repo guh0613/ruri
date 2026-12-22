@@ -30,6 +30,24 @@ public struct InstanceService: Sendable {
         }
         return instance
     }
+    @discardableResult public func register(_ input: GameInstance, prepareDirectory: Bool = false, select: Bool = false) throws -> (instance: GameInstance, state: PersistentState) {
+        var instance = input
+        let directoryID = instance.directoryID ?? GameDirectory.defaultID
+        let saved = try StateStore.updateIfChanged(paths) { latest in
+            guard directoryID == GameDirectory.defaultID || latest.gameDirectories?.contains(where: { $0.id == directoryID }) == true else {
+                throw OperationFailure("STATE_CONFLICT", Messages.CLIInterface.targetDirectoryRemoved.localized)
+            }
+            if prepareDirectory {
+                instance = try MinecraftFolderStore.preparingNewInstance(instance, paths: paths.configured(with: latest))
+            }
+            latest.instances.append(instance)
+            if select {
+                latest.selectedDirectoryID = directoryID
+                latest.selectedInstanceID = instance.id
+            }
+        }
+        return (instance, saved)
+    }
     @discardableResult public func select(_ id: UUID) throws -> PersistentState {
         try StateStore.updateIfChanged(paths) { state in
             guard state.instances.contains(where: { $0.id == id }) else { throw OperationFailure("NOT_FOUND", Messages.CLIInterface.instanceNotFound.localized) }

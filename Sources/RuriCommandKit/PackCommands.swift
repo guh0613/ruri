@@ -87,7 +87,7 @@ extension CLIApplication {
                     let imported = try await transfer.install(prepared, name: name, importJVMArguments: request.flag("import-jvm-arguments"), installer: GameInstaller(paths: paths, downloader: downloader), concurrency: state.settings.concurrentDownloads,
                         content: { [paths, downloader] in try await curse.materialize(files, paths: paths, downloader: downloader, manualFiles: manual, progress: { output.progress($0) }) }, progress: { output.progress($0) })
                     if imported.repositoryVersionID == nil {
-                        try StateStore.updateIfChanged(paths) { state in state.instances.append(imported) }
+                        _ = try InstanceService(paths: paths).register(imported)
                     }
                     result["instance"] = instanceValue(imported, paths: paths.including(imported))
                 }

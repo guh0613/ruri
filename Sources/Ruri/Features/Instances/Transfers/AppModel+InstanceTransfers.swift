@@ -25,7 +25,8 @@ extension AppModel {
         Task { await InstanceTransfer(paths: paths).discard(prepared) }
     }
     func finishImport(_ prepared: PreparedInstanceImport, name: String, keepJVMArguments: Bool, curseFiles: [PlannedCurseFile] = [], manualFiles: [Int: URL] = [:]) {
-        guard !busy else { return }
+        guard !busy, !readOnly else { return }
+        save(); guard !readOnly else { return }
         importingInstance = nil; page = .activity
         perform(Messages.AppAppModelInstanceTransfers.finishImport(name)) { [self] id in
             let service = InstanceTransfer(paths: paths)
@@ -36,7 +37,7 @@ extension AppModel {
                                                          content: { try await CurseForgeService(apiKey: "").materialize(curseFiles, paths: paths, downloader: installer.downloader, manualFiles: manualFiles, progress: update) },
                                                          progress: update)
                 if instance.repositoryVersionID != nil { acceptState(try StateStore.load(basePaths)) }
-                else { state.instances.append(instance); select(instance) }
+                else { acceptState(try InstanceService(paths: basePaths).register(instance, select: true).state) }
                 report(Messages.AppAppModelInstanceTransfers.instanceImported(instance.name))
                 await service.discard(prepared)
             } catch {

@@ -146,4 +146,43 @@ struct StateStoreTests {
         #expect(try StateStore.load(paths).instances[0].importedInstallation?.sourceVersionID == "Other version")
         #expect(try StateStore.load(paths).instances[0].importedInstallation?.components == [component])
     }
+
+    @Test func registeringInstancePersistsSelectsAndPreparesExternalDirectory() throws {
+        let paths = paths(); defer { try? FileManager.default.removeItem(at: paths.root) }
+        let service = InstanceService(paths: paths)
+        let existing = try service.create(name: "Existing", game: "1.21.1", selections: [], directoryID: GameDirectory.defaultID)
+        try service.select(existing.id)
+        try StateStore.update(paths) { $0.settings.appearance = "dark" }
+
+        var imported = GameInstance(name: "Imported Pack", gameVersion: "1.20.1")
+        imported.directoryID = GameDirectory.defaultID
+        imported.installed = true
+        let registered = try service.register(imported, select: true)
+        #expect(registered.instance == imported)
+        #expect(registered.state.selectedDirectoryID == GameDirectory.defaultID)
+        #expect(registered.state.selectedInstanceID == imported.id)
+        #expect(registered.state.settings.appearance == "dark")
+        #expect(try service.resolve(id: imported.id) == imported)
+        let loaded = try StateStore.load(paths)
+        #expect(loaded.instances.map(\.id) == [existing.id, imported.id])
+        #expect(loaded.selectedInstanceID == imported.id)
+
+        let minecraftRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ruri-external-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: minecraftRoot) }
+        try FileManager.default.createDirectory(at: minecraftRoot, withIntermediateDirectories: true)
+        let withExternal = try MinecraftFolderStore.add(name: "External", url: minecraftRoot, paths: paths)
+        let externalDirectory = try #require(withExternal.gameDirectories?.first)
+        var draft = GameInstance(name: "Catalog Instance", gameVersion: "1.20.1")
+        draft.directoryID = externalDirectory.id
+        let external = try service.register(draft, prepareDirectory: true, select: true)
+        #expect(external.instance.repositoryVersionID == "Catalog Instance")
+        #expect(external.state.selectedDirectoryID == externalDirectory.id)
+        #expect(external.state.selectedInstanceID == external.instance.id)
+
+        var missingDirectoryDraft = GameInstance(name: "Orphan", gameVersion: "1.20.1")
+        missingDirectoryDraft.directoryID = UUID()
+        #expect(throws: OperationFailure.self) {
+            try service.register(missingDirectoryDraft, prepareDirectory: true, select: true)
+        }
+    }
 }
