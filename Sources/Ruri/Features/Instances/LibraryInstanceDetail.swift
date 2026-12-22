@@ -16,7 +16,9 @@ struct LibraryInstanceSnapshot {
     var backups = 0
     var servers: [ServerEntry] = []
     var loaded = false
+    /// Only the latest runs, for the list; `playCount` is the total.
     var sessions: [GameSession] = []
+    var playCount = 0
     var historyDays: [GameSessionTiming.Day] = []
     var historyLoaded = false
 }
@@ -84,10 +86,12 @@ struct LibraryInstanceDetail<Notices: View>: View {
             let paths = model.paths, id = instance.id
             let since = Calendar.current.date(byAdding: .day, value: -13, to: Calendar.current.startOfDay(for: Date())) ?? Date()
             let result = await Task.detached(priority: .utility) {
-                try? (GameHistoryStore.list(paths: paths, query: .init(instanceID: id, limit: 3)), GameHistoryStore.days(paths: paths, instanceID: id, since: since))
+                try? (GameHistoryStore.list(paths: paths, query: .init(instanceID: id, limit: 3)),
+                      GameHistoryStore.summary(paths: paths, instanceID: id).playCount,
+                      GameHistoryStore.days(paths: paths, instanceID: id, since: since))
             }.value
             guard !Task.isCancelled else { return }
-            if let result { snapshot.sessions = result.0; snapshot.historyDays = result.1 }
+            if let result { snapshot.sessions = result.0; snapshot.playCount = result.1; snapshot.historyDays = result.2 }
             else if !snapshot.historyLoaded { snapshot.sessions = Array(model.sessions.filter { $0.instanceID == id }.prefix(3)) }
             snapshot.historyLoaded = true
             cache[cacheKey] = snapshot
@@ -171,7 +175,7 @@ struct LibraryInstanceDetail<Notices: View>: View {
     private var stripItems: [FactStripItem] {
         var items = [
             FactStripItem(id: "playTime", label: Messages.AppHomeView.playTime.localized, value: instance.playTimeLabel,
-                      detail: sessions.isEmpty ? nil : Messages.AppLibraryView.runCount(Int64(sessions.count)).localized),
+                      detail: snapshot.playCount > 0 ? Messages.AppLibraryView.runCount(Int64(snapshot.playCount)).localized : nil),
             FactStripItem(id: "lastPlayed", label: Messages.AppHomeView.lastPlayed.localized, value: instance.lastPlayed.map(LocalizedFormat.relative) ?? Messages.AppHomeView.neverPlayed.localized,
                       detail: instance.lastPlayed.map { LocalizedFormat.date($0, time: .omitted) }),
         ]

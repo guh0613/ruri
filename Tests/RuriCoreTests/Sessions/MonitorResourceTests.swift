@@ -104,6 +104,8 @@ struct MonitorResourceTests {
         #expect(artifacts.count == 3)
         #expect(records.filter { $0.artifactState == .expired }.count == 2)
         #expect(try GameHistoryStore.summary(paths: paths, instanceID: instance.id).seconds == 140)
+        // A launch that never reached the game is not a run.
+        #expect(try GameHistoryStore.summary(paths: paths, instanceID: instance.id).playCount == 14)
     }
 
     @Test @MainActor func largeNativeLogPreservesTheFailureTailWithinReportBudget() throws {
