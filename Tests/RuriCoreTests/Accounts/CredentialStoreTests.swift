@@ -43,22 +43,49 @@ struct CredentialStoreTests {
         #expect(try keychain.contains(service: service, account: account))
     }
 
-    @Test func duplicateMatchesRemainInBothKeychains() throws {
-        let first = try TemporaryKeychain(), second = try TemporaryKeychain()
-        defer { first.close(); second.close() }
+    @Test func deletionRemovesAllCopiesInTheSearchList() throws {
+        let first = try TemporaryKeychain(); defer { first.close() }
+        let second = try TemporaryKeychain(); defer { second.close() }
+        let excluded = try TemporaryKeychain(); defer { excluded.close() }
         let service = UUID().uuidString, account = UUID().uuidString
-        try first.add(service: service, account: account)
-        try second.add(service: service, account: account)
+        for keychain in [first, second, excluded] { try keychain.add(service: service, account: account) }
 
-        #expect(throws: RuriError.self) {
-            try KeychainItemDeletion.remove(service: service, account: account, keychains: [first.file, second.file])
-        }
-        #expect(try first.contains(service: service, account: account))
-        #expect(try second.contains(service: service, account: account))
+        try KeychainItemDeletion.remove(service: service, account: account, keychains: [first.file, second.file])
 
-        try KeychainItemDeletion.remove(service: service, account: account, keychains: [first.file])
         #expect(try !first.contains(service: service, account: account))
-        #expect(try second.contains(service: service, account: account))
+        #expect(try !second.contains(service: service, account: account))
+        #expect(try excluded.contains(service: service, account: account))
+    }
+
+    @Test(arguments: [true, false])
+    func pruningChecksEachCopyIndependently(expiredFirst: Bool) throws {
+        let expired = try TemporaryKeychain(); defer { expired.close() }
+        let active = try TemporaryKeychain(); defer { active.close() }
+        let service = "dev.ruri.launcher.login-flow", account = UUID().uuidString
+        try expired.add(service: service, account: account, data: Data([0]))
+        try active.add(service: service, account: account, data: Data([1]))
+        let files = expiredFirst ? [expired.file, active.file] : [active.file, expired.file]
+
+        try KeychainItemDeletion.remove(service: service, account: account, keychains: files) { $0 == Data([0]) }
+
+        #expect(try !expired.contains(service: service, account: account))
+        #expect(try active.contains(service: service, account: account))
+    }
+
+    @Test func unreadableCopyDoesNotPreventPruningOtherCopies() throws {
+        let malformed = try TemporaryKeychain(); defer { malformed.close() }
+        let expired = try TemporaryKeychain(); defer { expired.close() }
+        let service = "dev.ruri.launcher.login-flow", account = UUID().uuidString
+        try malformed.add(service: service, account: account, data: Data([0]))
+        try expired.add(service: service, account: account, data: Data("0".utf8))
+
+        #expect(throws: DecodingError.self) {
+            try KeychainItemDeletion.remove(service: service, account: account, keychains: [malformed.file, expired.file]) {
+                try JSONDecoder().decode(Int.self, from: $0) == 0
+            }
+        }
+        #expect(try malformed.contains(service: service, account: account))
+        #expect(try !expired.contains(service: service, account: account))
     }
 
     @Test func deletesAnItemCreatedByAnotherProcess() throws {
@@ -103,12 +130,12 @@ private struct TemporaryKeychain {
         catch { Issue.record(error) }
     }
 
-    func add(service: String, account: String) throws {
+    func add(service: String, account: String, data: Data = Data([1, 2, 3])) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecValueData as String: Data([1, 2, 3]),
+            kSecValueData as String: data,
             kSecUseKeychain as String: file
         ]
         try #require(SecItemAdd(query as CFDictionary, nil) == errSecSuccess)

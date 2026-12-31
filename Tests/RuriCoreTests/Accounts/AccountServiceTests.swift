@@ -4,6 +4,12 @@ import Testing
 
 final class TestCredentialVault: AccountCredentialVault, @unchecked Sendable {
     private let lock = NSLock()
+    private let undeletableFlow: UUID?
+    private let failListing: Bool
+    init(undeletableFlow: UUID? = nil, failListing: Bool = false) {
+        self.undeletableFlow = undeletableFlow
+        self.failListing = failListing
+    }
     private var microsoft: [UUID: AccountCredentials] = [:]
     private var external: [UUID: ExternalAccountCredentials] = [:]
     private var flows: [UUID: Data] = [:]
@@ -14,8 +20,14 @@ final class TestCredentialVault: AccountCredentialVault, @unchecked Sendable {
     func remove(_ id: UUID, kind: Account.Kind) throws { lock.withLock { if kind == .microsoft { microsoft[id] = nil }; if kind == .external { external[id] = nil } } }
     func loadFlow(_ id: UUID) throws -> Data { try lock.withLock { guard let v = flows[id] else { throw OperationFailure("MISSING", "missing") }; return v } }
     func saveFlow(_ data: Data, _ id: UUID) throws { lock.withLock { flows[id] = data } }
-    func removeFlow(_ id: UUID) throws { lock.withLock { flows[id] = nil } }
-    func flowIDs() throws -> [UUID] { lock.withLock { Array(flows.keys) } }
+    func removeFlow(_ id: UUID) throws {
+        if id == undeletableFlow { throw OperationFailure("LOCKED", "locked") }
+        lock.withLock { flows[id] = nil }
+    }
+    func flowIDs() throws -> [UUID] {
+        if failListing { throw OperationFailure("LOCKED", "locked") }
+        return lock.withLock { Array(flows.keys) }
+    }
 }
 
 @MainActor struct AccountServiceTests {
@@ -66,6 +78,51 @@ final class TestCredentialVault: AccountCredentialVault, @unchecked Sendable {
         #expect(try vault.flowIDs().isEmpty)
         #expect(try StateStore.load(paths).accounts.isEmpty)
     }
+    @Test func microsoftLoginPrunesOnlyExpiredFlowsAndToleratesCleanupFailures() async throws {
+        let paths = try AccountTestFixtures.paths(); defer { try? FileManager.default.removeItem(at: paths.root) }
+        let blocked = UUID(), expired = UUID(), active = UUID(), malformed = UUID()
+        let vault = TestCredentialVault(undeletableFlow: blocked)
+        for id in [blocked, expired, active] {
+            let expiry = Date().addingTimeInterval(id == active ? 600 : -600)
+            let data = try JSONSerialization.data(withJSONObject: [
+                "id": id.uuidString, "expiresAt": expiry.timeIntervalSinceReferenceDate, "dataDirectory": paths.root.path
+            ])
+            try vault.saveFlow(data, id)
+        }
+        try vault.saveFlow(Data([0]), malformed)
+        try StateStore.update(paths) { $0.settings.microsoftClientID = UUID().uuidString }
+        let stub = EndpointHTTPFixture(["login.microsoftonline.com/consumers/oauth2/v2.0/devicecode": Data(#"{"device_code":"secret","user_code":"USER","verification_uri":"https://www.microsoft.com/link","expires_in":300,"interval":1}"#.utf8)])
+        defer { stub.close() }
+        let service = AccountService(paths: paths, vault: vault, lockDirectory: paths.root.appendingPathComponent("locks"), session: stub.session)
+        let response = try await service.startMicrosoft()
+        let newID = try #require(response["flowID"].string.flatMap(UUID.init(uuidString:)))
+        #expect(try Set(vault.flowIDs()) == [active, blocked, malformed, newID])
+        #expect(throws: OperationFailure.self) { try service.cancelLogin(blocked) }
+    }
+
+    @Test func externalLoginCanStartWhenFlowListingFails() async throws {
+        let paths = try AccountTestFixtures.paths(); defer { try? FileManager.default.removeItem(at: paths.root) }
+        let vault = TestCredentialVault(failListing: true)
+        let stub = EndpointHTTPFixture { request in
+            switch request.url.path {
+            case "/": return .init(data: ExternalAuthenticationTests.metadata)
+            case "/authserver/authenticate":
+                guard let body = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+                      let token = body["clientToken"] as? String else { return nil }
+                return .init(data: try! JSONSerialization.data(withJSONObject: [
+                    "accessToken": "pending", "clientToken": token,
+                    "availableProfiles": [["id": ExternalAuthenticationTests.first, "name": "Player"]]
+                ]))
+            default: return nil
+            }
+        }
+        defer { stub.close() }
+        let service = AccountService(paths: paths, vault: vault, lockDirectory: paths.root.appendingPathComponent("locks"), session: stub.session)
+        let response = try await service.startExternal(server: "skin.test", username: "player", password: "test")
+        let id = try #require(response["flowID"].string.flatMap(UUID.init(uuidString:)))
+        #expect(try !vault.loadFlow(id).isEmpty)
+    }
+
     @Test func microsoftFlowCompletesAndStoresOnlyProfileMetadata() async throws {
         let paths = try AccountTestFixtures.paths(); defer { try? FileManager.default.removeItem(at: paths.root) }
         let vault = TestCredentialVault()

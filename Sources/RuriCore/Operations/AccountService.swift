@@ -10,7 +10,14 @@ public protocol AccountCredentialVault: Sendable {
     func loadFlow(_ id: UUID) throws -> Data
     func saveFlow(_ data: Data, _ id: UUID) throws
     func removeFlow(_ id: UUID) throws
+    func removeFlow(_ id: UUID, if shouldRemove: @escaping (Data) throws -> Bool) throws
     func flowIDs() throws -> [UUID]
+}
+
+public extension AccountCredentialVault {
+    func removeFlow(_ id: UUID, if shouldRemove: @escaping (Data) throws -> Bool) throws {
+        if try shouldRemove(loadFlow(id)) { try removeFlow(id) }
+    }
 }
 
 public struct SystemAccountCredentialVault: AccountCredentialVault {
@@ -26,6 +33,9 @@ public struct SystemAccountCredentialVault: AccountCredentialVault {
     public func loadFlow(_ id: UUID) throws -> Data { try CredentialStore.loadFlow(for: id) }
     public func saveFlow(_ data: Data, _ id: UUID) throws { try CredentialStore.saveFlow(data, for: id) }
     public func removeFlow(_ id: UUID) throws { try CredentialStore.removeFlow(for: id) }
+    public func removeFlow(_ id: UUID, if shouldRemove: @escaping (Data) throws -> Bool) throws {
+        try CredentialStore.removeFlow(for: id, if: shouldRemove)
+    }
     public func flowIDs() throws -> [UUID] { try CredentialStore.flowIDs() }
 }
 

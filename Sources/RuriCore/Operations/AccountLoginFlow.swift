@@ -1,5 +1,6 @@
 import RuriLocalization
 import Foundation
+import OSLog
 
 extension AccountService {
     private struct LoginFlow: Codable {
@@ -14,7 +15,7 @@ extension AccountService {
         var username: String?
     }
     public func startMicrosoft(accountID: UUID? = nil) async throws -> OperationValue {
-        try pruneFlows()
+        pruneFlows()
         if let accountID { guard try account(accountID).kind == .microsoft else { throw OperationFailure("INVALID_ARGUMENT", Messages.CLIInterface.accountProviderMismatch.localized) } }
         let client = try StateStore.load(paths).settings.effectiveMicrosoftClientID
         let code = try await MicrosoftAuth(clientID: client, session: session).begin()
@@ -24,7 +25,7 @@ extension AccountService {
         return .object(["flowID": .string(flow.id.uuidString), "verificationURL": .string(code.verification_uri.absoluteString), "userCode": .string(code.user_code), "expiresAt": .string(flow.expiresAt.ISO8601Format())])
     }
     public func startExternal(server address: String, username: String, password: String, accountID: UUID? = nil) async throws -> OperationValue {
-        try pruneFlows()
+        pruneFlows()
         let service = ExternalAuthentication(session: session), metadata = try await service.discover(address)
         if let accountID {
             let existing = try account(accountID)
@@ -42,7 +43,11 @@ extension AccountService {
         defer { withExtendedLifetime(flowLease) {} }
         let flow = try JSONDecoder().decode(LoginFlow.self, from: vault.loadFlow(id))
         guard flow.dataDirectory == paths.root.standardizedFileURL.path else { throw OperationFailure("INVALID_ARGUMENT", Messages.CLIInterface.loginDataDirectoryMismatch.localized) }
-        guard flow.expiresAt > Date() else { try vault.removeFlow(id); throw OperationFailure("LOGIN_EXPIRED", Messages.CLIInterface.loginFlowExpired.localized) }
+        let now = Date()
+        guard flow.expiresAt > now else {
+            pruneExpiredCopies(id, at: now)
+            throw OperationFailure("LOGIN_EXPIRED", Messages.CLIInterface.loginFlowExpired.localized)
+        }
         let account: Account
         if let code = flow.deviceCode, let client = flow.clientID {
             var (result, credentials) = try await MicrosoftAuth(clientID: client, session: session).finish(code, expiresAt: flow.expiresAt)
@@ -62,12 +67,32 @@ extension AccountService {
         let lease = try OperationLease.acquire(directory: lockDirectory, name: "flow-\(id).lock"); defer { withExtendedLifetime(lease) {} }
         try vault.removeFlow(id)
     }
-    private func pruneFlows() throws {
-        for id in try vault.flowIDs() {
+    private static let loginLogger = Logger(subsystem: "dev.ruri", category: "accounts")
+
+    private func pruneFlows() {
+        let ids: [UUID]
+        do { ids = try vault.flowIDs() }
+        catch {
+            Self.loginLogger.warning("LOGIN_FLOW_ENUMERATION_FAILED")
+            return
+        }
+        let now = Date()
+        for id in Set(ids) {
             guard let lease = try? OperationLease.acquire(directory: lockDirectory, name: "flow-\(id).lock") else { continue }
             defer { withExtendedLifetime(lease) {} }
-            let flow = try? JSONDecoder().decode(LoginFlow.self, from: vault.loadFlow(id))
-            if flow == nil || flow!.expiresAt <= Date() { try vault.removeFlow(id) }
+            pruneExpiredCopies(id, at: now)
+        }
+    }
+
+    // The caller holds the flow lease. Only delete a copy after confirming its own expiry.
+    private func pruneExpiredCopies(_ id: UUID, at now: Date) {
+        do {
+            try vault.removeFlow(id) { data in
+                let flow = try JSONDecoder().decode(LoginFlow.self, from: data)
+                return flow.id == id && flow.expiresAt <= now
+            }
+        } catch {
+            Self.loginLogger.warning("LOGIN_FLOW_CLEANUP_FAILED")
         }
     }
 }

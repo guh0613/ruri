@@ -41,11 +41,14 @@ public enum CredentialStore {
         default: return "unavailable"
         }
     }
-    static func saveFlow(_ data: Data, for id: UUID) throws { try saveData(data, for: id, service: "dev.ruri.launcher.login-flow") }
-    static func loadFlow(for id: UUID) throws -> Data { try loadData(for: id, service: "dev.ruri.launcher.login-flow") }
-    static func removeFlow(for id: UUID) throws { try removeData(for: id, service: "dev.ruri.launcher.login-flow") }
+    private static let flowService = "dev.ruri.launcher.login-flow"
+    static func saveFlow(_ data: Data, for id: UUID) throws { try saveData(data, for: id, service: flowService) }
+    static func loadFlow(for id: UUID) throws -> Data { try loadData(for: id, service: flowService) }
+    static func removeFlow(for id: UUID, if shouldRemove: ((Data) throws -> Bool)? = nil) throws {
+        try KeychainItemDeletion.remove(service: flowService, account: id.uuidString, if: shouldRemove)
+    }
     static func flowIDs() throws -> [UUID] {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "dev.ruri.launcher.login-flow", kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: flowService, kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return [] }
@@ -71,7 +74,7 @@ public enum CredentialStore {
     private static func removeData(for id: UUID, service: String) throws {
         try KeychainItemDeletion.remove(service: service, account: id.uuidString)
     }
-    private static func failure(_ status: OSStatus) -> RuriError { .message(Messages.CoreAuthentication.keychainAccessFailed(String(describing: status))) }
+    static func failure(_ status: OSStatus) -> RuriError { .message(Messages.CoreAuthentication.keychainAccessFailed(String(describing: status))) }
 }
 
 public struct DeviceCode: Codable, Sendable {
